@@ -53,6 +53,33 @@ else
     echo "[INFO] No .env found — using existing env vars"
 fi
 
+# ── 1b. Validate LLM config ──────────────────────────────────────────
+if [ -z "${LLM_API_KEY:-}" ]; then
+    echo "[FAIL] LLM_API_KEY is not set. Add it to .env and retry."
+    exit 1
+fi
+if [ -z "${LLM_BASE_URL:-}" ]; then
+    echo "[FAIL] LLM_BASE_URL is not set. Add it to .env and retry."
+    exit 1
+fi
+echo "[OK] LLM: ${LLM_MODEL_ID:-deepseek-chat} via ${LLM_BASE_URL}"
+
+# ── 1c. Token budget check ───────────────────────────────────────────
+TOKEN_BUDGET_USD="${TOKEN_BUDGET_USD:-0}"
+COST_FILE="$HOME/.openclaw/cumulative-cost.txt"
+if [ -f "$COST_FILE" ] && [ "$TOKEN_BUDGET_USD" != "0" ]; then
+    CURRENT_COST=$(cat "$COST_FILE" 2>/dev/null || echo "0")
+    OVER=$(python3 -c "print(1 if float('${CURRENT_COST}') >= float('${TOKEN_BUDGET_USD}') else 0)" 2>/dev/null || echo "0")
+    if [ "$OVER" = "1" ]; then
+        echo "[STOP] Budget exhausted: \$${CURRENT_COST} >= \$${TOKEN_BUDGET_USD} limit"
+        echo "       To reset: echo 0 > $COST_FILE"
+        exit 1
+    fi
+    echo "[OK] Budget: \$${CURRENT_COST} used of \$${TOKEN_BUDGET_USD} limit"
+else
+    echo "[INFO] Token budget: ${TOKEN_BUDGET_USD} USD (0 = disabled)"
+fi
+
 # ── 2. Git identity ──────────────────────────────────────────────────
 GITHUB_USERNAME="${GITHUB_USERNAME:-BillionClaw}"
 GITHUB_EMAIL="${GITHUB_EMAIL:-267901332+BillionClaw@users.noreply.github.com}"
@@ -95,16 +122,16 @@ REPO_CONFIG_RESOLVED=$(sed \
     -e "s|__WORKSPACE_PATH__|$WORKSPACE_DIR|g" \
     -e "s|__PROJECT_DIR__|$PROJECT_DIR|g" \
     -e "s|__HOME_DIR__|$HOME|g" \
+    -e "s|__LLM_MODEL_ID__|${LLM_MODEL_ID:-deepseek-chat}|g" \
     "$PROJECT_DIR/config/openclaw.json")
 
 _REPO_CONFIG="$REPO_CONFIG_RESOLVED" \
 _DEPLOYED="$DEPLOYED_CONFIG" \
-_KIMI_KEY="${KIMI_API_KEY:-}" \
-_MINIMAX_KEY="${MINIMAX_API_KEY:-}" \
+_LLM_API_KEY="${LLM_API_KEY:-}" \
+_LLM_BASE_URL="${LLM_BASE_URL:-}" \
 _GH_TOKEN="${GITHUB_TOKEN:-}" \
 _DASH_URL="${DASHBOARD_URL:-https://clawoss-dashboard.vercel.app}" \
 _CLAW_KEY="${CLAW_API_KEY:-}" \
-_OPENROUTER_KEY="${OPENROUTER_API_KEY:-}" \
 python3 -c "
 import json, os
 
@@ -131,12 +158,11 @@ merged = deep_merge(deployed, repo_config)
 # Inject env vars (non-empty only)
 merged.setdefault('env', {})
 env_map = {
-    'KIMI_API_KEY': os.environ.get('_KIMI_KEY', ''),
-    'MINIMAX_API_KEY': os.environ.get('_MINIMAX_KEY', ''),
+    'LLM_API_KEY': os.environ.get('_LLM_API_KEY', ''),
+    'LLM_BASE_URL': os.environ.get('_LLM_BASE_URL', ''),
     'GITHUB_TOKEN': os.environ.get('_GH_TOKEN', ''),
     'DASHBOARD_URL': os.environ.get('_DASH_URL', ''),
     'CLAW_API_KEY': os.environ.get('_CLAW_KEY', ''),
-    'OPENROUTER_API_KEY': os.environ.get('_OPENROUTER_KEY', ''),
 }
 for k, v in env_map.items():
     if v:
@@ -413,17 +439,14 @@ fi
 
 # ── Summary ───────────────────────────────────────────────────────────
 echo ""
-echo "=== ClawOSS V10 Running ==="
-echo "  Model: minimax/m2.7 (MiniMax M2.7, 204k context) + kimi-coding/k2p5 fallback"
-echo "  Dashboard: https://clawoss-dashboard.vercel.app"
+echo "=== ClawOSS Running ==="
+echo "  Model: ${LLM_MODEL_ID:-deepseek-chat} via ${LLM_BASE_URL}"
+echo "  Budget: ${TOKEN_BUDGET_USD:-0} USD (0 = disabled)"
+echo "  Dashboard: ${DASHBOARD_URL:-https://clawoss-dashboard.vercel.app}"
 echo "  Slots: 3 always-on (scout + PR monitor + PR analyst) + 10 impl/followup = 13"
 echo "  Heartbeat: 5m"
 echo "  Logs: openclaw logs"
-echo "  PRs: gh search prs --author BillionClaw --state open"
+echo "  PRs: gh search prs --author ${GITHUB_USERNAME:-howard-dev-oss} --state open"
 echo "  Stop: openclaw gateway stop && pkill -f dashboard-sync"
-echo ""
-echo "V10.1 features: P(merge) scoring, no per-repo PR cap,"
-echo "7-niche discovery, always-on agents with no timeout (runTimeoutSeconds:0),"
-echo "rework-not-close, lock-file dedup, CLA auto-signing, unconditional ANNOUNCE_SKIP."
 echo ""
 echo "The agent runs independently via OpenClaw gateway — no manual intervention needed."
